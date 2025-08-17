@@ -28,7 +28,7 @@ class MQTT():
             streamer = Streamer(self.doods).start_stream(mqtt_detect_request)
             for detect_response in streamer:
                 
-                # Only execute and send mqtt notification if there is something detected 
+                # Only execute and send mqtt notification if there is something detected by the model
                 if detect_response.detections:
                     # If separate_detections, iterate over each detection and process it separately
                     if mqtt_detect_request.separate_detections:
