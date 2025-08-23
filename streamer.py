@@ -26,21 +26,56 @@ class Streamer:
             seqnum, detect_request.data = vcap.read()
             if detect_request.data is None:
                 self.logger.error("Got no data back from video capture. Assuming stream error and attempting to re-create...")
-                vcap.release()
-                vcap = self.create_vcap(url)
+                try:
+                    vcap.release()
+                except Exception:
+                    pass
+                vcap = self.create_vcap(url)  # blocks with backoff until it reopens
                 continue
 
-            detect_response = self.doods.detect(detect_request)
+            # Run detection but don't let exceptions kill the stream loop
+            try:
+                detect_response = self.doods.detect(detect_request)
+            except Exception as e:
+                self.logger.error("Detection error: %r; continuing", e)
+                continue
 
             stop = yield detect_response
             if stop:
                 vcap.release()
                 return
 
-    def create_vcap(self, url):
-        vcap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-        vcap = FreshestFrame(vcap)
-        return vcap
+    def create_vcap(self, url, initial_backoff: float = 1.0, max_backoff: float = 30.0):
+        """
+        Create a VideoCapture wrapped in FreshestFrame, retrying with exponential backoff
+        and falling back to CAP_ANY if CAP_FFMPEG can't open the stream.
+        This never raises; it will keep retrying until a capture is opened.
+        """
+        backoff = initial_backoff
+        while True:
+            # Try FFmpeg backend first
+            cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+            if not cap.isOpened():
+                cap.release()
+                # Fallback to any available backend
+                cap = cv2.VideoCapture(url)
+
+            if cap.isOpened():
+                try:
+                    return FreshestFrame(cap)
+                except Exception:
+                    # Opened then immediately failed — retry
+                    self.logger.warning("Stream opened then failed during init, retrying in %.1fs", backoff)
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                # fall through to sleep and retry
+
+            # Not opened — wait and retry
+            self.logger.warning("Unable to open stream %s; retrying in %.1fs", url, backoff)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, max_backoff)
 
     @staticmethod
     async def mjpeg_streamer(gen):
